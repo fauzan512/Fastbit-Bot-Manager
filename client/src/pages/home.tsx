@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { queryClient } from "@/lib/queryClient";
@@ -422,6 +422,9 @@ export default function Home() {
 
   const QUICK_AMOUNTS = [10000, 25000, 50000, 100000, 500000, 1000000];
 
+  // Ref to hold the pre-opened tab (opened before async call to avoid popup blocker)
+  const paymentTabRef = useRef<Window | null>(null);
+
   const depositMutation = useMutation({
     mutationFn: async (amount: number) => {
       const res = await apiRequest("POST", "/api/deposit", { amount });
@@ -429,18 +432,29 @@ export default function Home() {
     },
     onSuccess: (data: any) => {
       if (data.error) {
+        paymentTabRef.current?.close();
+        paymentTabRef.current = null;
         toast({ title: "Gagal topup", description: data.error, variant: "destructive" });
         return;
       }
       setTopupOpen(false);
       setTopupAmount("");
-      window.open(data.payment_url, "_blank", "noopener,noreferrer");
+      // Navigate the pre-opened tab to the payment URL
+      if (paymentTabRef.current && !paymentTabRef.current.closed) {
+        paymentTabRef.current.location.href = data.payment_url;
+        paymentTabRef.current = null;
+      } else {
+        // Fallback if tab was closed by user
+        window.open(data.payment_url, "_blank");
+      }
       toast({
         title: "Halaman pembayaran dibuka",
-        description: "Selesaikan pembayaran QRIS di tab baru yang telah dibuka.",
+        description: "Selesaikan pembayaran QRIS di tab yang sudah terbuka.",
       });
     },
     onError: (err: any) => {
+      paymentTabRef.current?.close();
+      paymentTabRef.current = null;
       toast({ title: "Gagal topup", description: err.message || "Terjadi kesalahan", variant: "destructive" });
     },
   });
@@ -451,6 +465,8 @@ export default function Home() {
       toast({ title: "Jumlah tidak valid", description: "Minimum topup Rp 10.000", variant: "destructive" });
       return;
     }
+    // Open blank tab immediately (while still in user gesture context) to avoid popup blocker
+    paymentTabRef.current = window.open("about:blank", "_blank");
     depositMutation.mutate(num);
   }
 
