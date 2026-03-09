@@ -3,6 +3,8 @@ import { createServer, type Server } from "http";
 
 const FASTBIT_API_KEY = "3hy4F5HLbEDw9tB0rC5sKjsI6rvYxjDf";
 const FASTBIT_BASE = "https://fastbit.tech";
+const FB_EMAIL = "fauzan.rebel512@gmail.com";
+const FB_PASSWORD = "Fauzan512!";
 
 const FB_HEADERS = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -10,6 +12,48 @@ const FB_HEADERS = {
   "X-API-Key": FASTBIT_API_KEY,
   "Content-Type": "application/json",
 };
+
+// Session cache for web login (for deposit)
+let cachedSession: string | null = null;
+
+async function getFastbitSession(): Promise<string> {
+  if (cachedSession) {
+    // Validate the cached session by checking the deposit page
+    try {
+      const check = await fetch(`${FASTBIT_BASE}/deposit/index`, {
+        headers: { "User-Agent": FB_HEADERS["User-Agent"], Cookie: `fastbit_session=${cachedSession}` },
+        redirect: "manual",
+      });
+      if (check.status === 200) return cachedSession;
+    } catch (_) {}
+  }
+
+  // Login fresh
+  const loginPage = await fetch(`${FASTBIT_BASE}/login`, {
+    headers: { "User-Agent": FB_HEADERS["User-Agent"] },
+  });
+  const loginHtml = await loginPage.text();
+  const csrf = loginHtml.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+  const sessionCookie = loginPage.headers.get("set-cookie")?.match(/fastbit_session=([^;]+)/)?.[1];
+  if (!csrf || !sessionCookie) throw new Error("Could not get login page CSRF");
+
+  const loginRes = await fetch(`${FASTBIT_BASE}/login`, {
+    method: "POST",
+    headers: {
+      "User-Agent": FB_HEADERS["User-Agent"],
+      "Content-Type": "application/x-www-form-urlencoded",
+      Cookie: `fastbit_session=${sessionCookie}`,
+      Origin: FASTBIT_BASE,
+      Referer: `${FASTBIT_BASE}/login`,
+    },
+    body: new URLSearchParams({ _token: csrf, email: FB_EMAIL, password: FB_PASSWORD }).toString(),
+    redirect: "manual",
+  });
+
+  const newSession = loginRes.headers.get("set-cookie")?.match(/fastbit_session=([^;]+)/)?.[1] || sessionCookie;
+  cachedSession = newSession;
+  return newSession;
+}
 
 // Multi-service IDs (from FastBit provider database)
 const GRAB_SERVICE_IDS = [140088, 147038];
@@ -232,6 +276,80 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   app.get("/api/orders", async (_req, res) => {
     return res.json(Array.from(multiOrders.values()));
+  });
+
+  app.post("/api/deposit", async (req, res) => {
+    try {
+      const { amount } = req.body;
+      const numAmount = parseInt(amount, 10);
+      if (!numAmount || numAmount < 10000 || numAmount > 9500000) {
+        return res.status(400).json({ error: "Jumlah tidak valid. Min Rp 10.000, Max Rp 9.500.000" });
+      }
+
+      const session = await getFastbitSession();
+
+      // Get deposit page — collect session + XSRF-TOKEN cookies and hidden _token field
+      const depRes = await fetch(`${FASTBIT_BASE}/deposit/index`, {
+        headers: {
+          "User-Agent": FB_HEADERS["User-Agent"],
+          Cookie: `fastbit_session=${session}`,
+        },
+      });
+      const depHtml = await depRes.text();
+
+      // Use the _token from the hidden input (most reliable)
+      const formToken = depHtml.match(/<input[^>]*name="_token"[^>]*value="([^"]+)"/)?.[1]
+        || depHtml.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+      if (!formToken) {
+        cachedSession = null;
+        return res.status(502).json({ error: "Gagal mengambil halaman deposit. Coba lagi." });
+      }
+
+      // Collect fresh session + XSRF-TOKEN cookies from deposit page response
+      const rawCookies = depRes.headers.get("set-cookie") || "";
+      const freshSession = rawCookies.match(/fastbit_session=([^;]+)/)?.[1] || session;
+      const xsrfToken = rawCookies.match(/XSRF-TOKEN=([^;]+)/)?.[1];
+      if (freshSession !== session) cachedSession = freshSession;
+
+      const cookieHeader = [
+        `fastbit_session=${freshSession}`,
+        xsrfToken ? `XSRF-TOKEN=${xsrfToken}` : null,
+      ].filter(Boolean).join("; ");
+
+      // Submit deposit form (payment_method 12 = QRIS via ISKAPAY)
+      const storeRes = await fetch(`${FASTBIT_BASE}/deposit/store`, {
+        method: "POST",
+        headers: {
+          "User-Agent": FB_HEADERS["User-Agent"],
+          "Content-Type": "application/x-www-form-urlencoded",
+          Cookie: cookieHeader,
+          Origin: FASTBIT_BASE,
+          Referer: `${FASTBIT_BASE}/deposit/index`,
+        },
+        body: new URLSearchParams({
+          _token: formToken,
+          amount: String(numAmount),
+          currency: "IDR",
+          payment_method: "12",
+        }).toString(),
+        redirect: "manual",
+      });
+
+      const paymentUrl = storeRes.headers.get("location");
+      if (!paymentUrl || !paymentUrl.includes("/deposit/show/")) {
+        if (paymentUrl?.includes("/deposit/index")) {
+          return res.status(409).json({
+            error: "Ada deposit yang masih pending. Selesaikan atau batalkan deposit sebelumnya di fastbit.tech/deposit/index terlebih dahulu.",
+          });
+        }
+        const body = await storeRes.text();
+        return res.status(502).json({ error: "Gagal membuat order deposit", detail: body.slice(0, 300) });
+      }
+
+      return res.json({ payment_url: paymentUrl });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
   return httpServer;

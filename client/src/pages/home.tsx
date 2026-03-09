@@ -5,6 +5,8 @@ import { queryClient } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import {
   Wallet,
@@ -22,6 +24,8 @@ import {
   Phone,
   User,
   Copy,
+  Plus,
+  QrCode,
 } from "lucide-react";
 
 interface SmsMessage {
@@ -413,6 +417,43 @@ export default function Home() {
     },
   });
 
+  const [topupOpen, setTopupOpen] = useState(false);
+  const [topupAmount, setTopupAmount] = useState("");
+
+  const QUICK_AMOUNTS = [10000, 25000, 50000, 100000, 500000, 1000000];
+
+  const depositMutation = useMutation({
+    mutationFn: async (amount: number) => {
+      const res = await apiRequest("POST", "/api/deposit", { amount });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      if (data.error) {
+        toast({ title: "Gagal topup", description: data.error, variant: "destructive" });
+        return;
+      }
+      setTopupOpen(false);
+      setTopupAmount("");
+      window.open(data.payment_url, "_blank", "noopener,noreferrer");
+      toast({
+        title: "Halaman pembayaran dibuka",
+        description: "Selesaikan pembayaran QRIS di tab baru yang telah dibuka.",
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "Gagal topup", description: err.message || "Terjadi kesalahan", variant: "destructive" });
+    },
+  });
+
+  function handleTopupSubmit() {
+    const num = parseInt(topupAmount.replace(/\D/g, ""), 10);
+    if (!num || num < 10000) {
+      toast({ title: "Jumlah tidak valid", description: "Minimum topup Rp 10.000", variant: "destructive" });
+      return;
+    }
+    depositMutation.mutate(num);
+  }
+
   const activeOrders = orders.filter((o) => o.status === "active" || o.status === "received");
   const finishedOrders = orders.filter((o) => o.status === "cancelled" || o.status === "expired");
 
@@ -486,17 +527,16 @@ export default function Home() {
                   </div>
                 </div>
               </div>
-              <a
-                href="https://fastbit.tech/deposit/index"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="link-topup"
+              <Button
+                variant="outline"
+                size="sm"
+                className="w-full gap-2"
+                onClick={() => setTopupOpen(true)}
+                data-testid="button-topup"
               >
-                <Button variant="outline" size="sm" className="w-full gap-2">
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Topup Saldo
-                </Button>
-              </a>
+                <Plus className="w-3.5 h-3.5" />
+                Topup Saldo
+              </Button>
             </CardContent>
           </Card>
 
@@ -624,6 +664,96 @@ export default function Home() {
           </div>
         </div>
       </main>
+
+      <Dialog open={topupOpen} onOpenChange={setTopupOpen}>
+        <DialogContent className="max-w-sm" data-testid="dialog-topup">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <QrCode className="w-5 h-5 text-primary" />
+              Topup Saldo
+            </DialogTitle>
+            <DialogDescription>
+              Bayar via QRIS — halaman pembayaran akan dibuka di tab baru.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-4 pt-1">
+            <div className="grid grid-cols-3 gap-2">
+              {QUICK_AMOUNTS.map((amt) => {
+                const label = amt >= 1000000
+                  ? `Rp ${amt / 1000000}jt`
+                  : `Rp ${(amt / 1000).toFixed(0)}rb`;
+                const selected = topupAmount === String(amt);
+                return (
+                  <button
+                    key={amt}
+                    onClick={() => setTopupAmount(String(amt))}
+                    data-testid={`button-amount-${amt}`}
+                    className={`rounded-md border py-2 px-1 text-xs font-medium transition-colors ${
+                      selected
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted-foreground">Atau masukkan nominal lain</span>
+              <Input
+                type="number"
+                placeholder="Contoh: 75000"
+                value={topupAmount}
+                onChange={(e) => setTopupAmount(e.target.value)}
+                min={10000}
+                max={9500000}
+                data-testid="input-topup-amount"
+              />
+              {topupAmount && parseInt(topupAmount, 10) >= 10000 && (
+                <span className="text-xs text-muted-foreground">
+                  Total: Rp {parseInt(topupAmount, 10).toLocaleString("id-ID")}
+                </span>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                className="flex-1"
+                onClick={() => { setTopupOpen(false); setTopupAmount(""); }}
+                disabled={depositMutation.isPending}
+              >
+                Batal
+              </Button>
+              <Button
+                className="flex-1 gap-2"
+                onClick={handleTopupSubmit}
+                disabled={depositMutation.isPending || !topupAmount}
+                data-testid="button-topup-confirm"
+              >
+                {depositMutation.isPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Memproses...
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="w-4 h-4" />
+                    Bayar QRIS
+                  </>
+                )}
+              </Button>
+            </div>
+
+            <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
+              Min. Rp 10.000 · Maks. Rp 9.500.000 · Pembayaran aman via ISKAPAY
+            </p>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
