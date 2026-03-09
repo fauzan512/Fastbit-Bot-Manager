@@ -49,5 +49,5 @@ SMS messages with extracted OTP codes, and expiration time.
 ## Notes
 - Balance format: "Rp X.XXX" (Indonesian Rupiah with period as thousands separator)
 - Order duration: 20 minutes
-- Topup URL: https://fastbit.tech/deposit
+- Topup URL: https://fastbit.tech/deposit/index
 - Page discovered via: https://fastbit.tech/multiservices

@@ -487,7 +487,7 @@ export default function Home() {
                 </div>
               </div>
               <a
-                href="https://fastbit.tech/deposit"
+                href="https://fastbit.tech/deposit/index"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="link-topup"
