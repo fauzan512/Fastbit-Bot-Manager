@@ -139,9 +139,11 @@ function StatusBadge({ status }: { status: string }) {
 function OrderCard({
   order,
   onUpdate,
+  onDelete,
 }: {
   order: MultiOrder;
   onUpdate: (uuid: string, updated: Partial<MultiOrder>) => void;
+  onDelete: (uuid: string) => void;
 }) {
   const { toast } = useToast();
   const isActive = order.status === "active" || order.status === "received";
@@ -359,6 +361,18 @@ function OrderCard({
                 Masih bisa terima SMS lanjutan
               </span>
             )}
+            {!isActive && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onDelete(order.uuid)}
+                className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 gap-1.5"
+                data-testid={`button-delete-${order.uuid}`}
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                Hapus
+              </Button>
+            )}
           </div>
           <div className="flex flex-col items-end gap-0.5">
             <span className="text-xs font-medium text-muted-foreground">
@@ -374,12 +388,47 @@ function OrderCard({
   );
 }
 
+const ORDERS_STORAGE_KEY = "fastbit_orders";
+
+function loadOrdersFromStorage(): MultiOrder[] {
+  try {
+    const raw = localStorage.getItem(ORDERS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function Home() {
   const { toast } = useToast();
-  const [orders, setOrders] = useState<MultiOrder[]>([]);
+  const [orders, setOrders] = useState<MultiOrder[]>(() => loadOrdersFromStorage());
+
+  // Persist orders to localStorage whenever they change
+  useEffect(() => {
+    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+  }, [orders]);
+
+  // On mount: restore any active/received orders to the backend in-memory map
+  useEffect(() => {
+    const restorable = orders.filter(
+      (o) => (o.status === "active" || o.status === "received") &&
+              new Date(o.expired_at) > new Date()
+    );
+    restorable.forEach((order) => {
+      fetch("/api/order/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(order),
+      }).catch(() => {});
+    });
+  }, []); // only on mount
 
   const updateOrder = (uuid: string, updated: Partial<MultiOrder>) => {
     setOrders((prev) => prev.map((o) => (o.uuid === uuid ? { ...o, ...updated } : o)));
+  };
+
+  const deleteOrder = (uuid: string) => {
+    setOrders((prev) => prev.filter((o) => o.uuid !== uuid));
   };
 
   const { data: balanceData, isLoading: balanceLoading, refetch: refetchBalance } = useQuery({
@@ -625,7 +674,7 @@ export default function Home() {
           {activeOrders.length > 0 && (
             <div className="flex flex-col gap-3">
               {activeOrders.map((order) => (
-                <OrderCard key={order.uuid} order={order} onUpdate={updateOrder} />
+                <OrderCard key={order.uuid} order={order} onUpdate={updateOrder} onDelete={deleteOrder} />
               ))}
             </div>
           )}
@@ -639,10 +688,20 @@ export default function Home() {
               <Badge variant="outline" className="text-xs">
                 {finishedOrders.length}
               </Badge>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto text-xs text-muted-foreground hover:text-destructive h-7 px-2"
+                onClick={() => setOrders((prev) => prev.filter((o) => o.status === "active" || o.status === "received"))}
+                data-testid="button-clear-history"
+              >
+                <XCircle className="w-3 h-3 mr-1" />
+                Hapus Semua
+              </Button>
             </div>
             <div className="flex flex-col gap-2">
               {finishedOrders.map((order) => (
-                <OrderCard key={order.uuid} order={order} onUpdate={updateOrder} />
+                <OrderCard key={order.uuid} order={order} onUpdate={updateOrder} onDelete={deleteOrder} />
               ))}
             </div>
           </div>

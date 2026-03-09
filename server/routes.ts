@@ -278,6 +278,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     return res.json(Array.from(multiOrders.values()));
   });
 
+  // Restore an order from client localStorage into the in-memory map (used after page refresh)
+  app.post("/api/order/restore", (req, res) => {
+    const order = req.body;
+    if (!order?.uuid || !Array.isArray(order?.order_ids) || !order.order_ids.length) {
+      return res.status(400).json({ error: "Invalid order data" });
+    }
+    if (!multiOrders.has(order.uuid)) {
+      multiOrders.set(order.uuid, order);
+    }
+    return res.json({ ok: true });
+  });
+
   app.post("/api/deposit", async (req, res) => {
     try {
       const { amount } = req.body;
