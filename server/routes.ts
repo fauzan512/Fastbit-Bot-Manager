@@ -335,18 +335,48 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         redirect: "manual",
       });
 
-      const paymentUrl = storeRes.headers.get("location");
-      if (!paymentUrl || !paymentUrl.includes("/deposit/show/")) {
-        if (paymentUrl?.includes("/deposit/index")) {
-          return res.status(409).json({
-            error: "Ada deposit yang masih pending. Selesaikan atau batalkan deposit sebelumnya di fastbit.tech/deposit/index terlebih dahulu.",
+      let depositShowUrl = storeRes.headers.get("location");
+      if (!depositShowUrl || !depositShowUrl.includes("/deposit/show/")) {
+        if (depositShowUrl?.includes("/deposit/index")) {
+          // There's already a pending deposit — find its show URL from the index page
+          const idxRes = await fetch(`${FASTBIT_BASE}/deposit/index`, {
+            headers: { "User-Agent": FB_HEADERS["User-Agent"], Cookie: `fastbit_session=${freshSession}` },
           });
+          const idxHtml = await idxRes.text();
+          const pendingMatch = idxHtml.match(/\/deposit\/show\/(FSTBT[0-9]+)/);
+          if (pendingMatch) {
+            depositShowUrl = `${FASTBIT_BASE}/deposit/show/${pendingMatch[1]}`;
+          } else {
+            return res.status(409).json({
+              error: "Ada deposit pending, tapi tidak bisa menemukan detailnya. Buka fastbit.tech/deposit/index untuk melihat.",
+            });
+          }
+        } else {
+          const body = await storeRes.text();
+          return res.status(502).json({ error: "Gagal membuat order deposit", detail: body.slice(0, 300) });
         }
-        const body = await storeRes.text();
-        return res.status(502).json({ error: "Gagal membuat order deposit", detail: body.slice(0, 300) });
       }
 
-      return res.json({ payment_url: paymentUrl });
+      // Fetch the deposit show page server-side to extract ISKAPAY direct payment URL
+      // (user's browser doesn't have our FastBit session cookie)
+      const showRes = await fetch(depositShowUrl, {
+        headers: {
+          "User-Agent": FB_HEADERS["User-Agent"],
+          Cookie: `fastbit_session=${freshSession}`,
+        },
+      });
+      const showHtml = await showRes.text();
+
+      // Extract ISKAPAY direct payment URL (no FastBit login needed)
+      const iskapayMatch = showHtml.match(/https?:\/\/wallet\.iskapay\.com\/payment\/[A-Z0-9]+/);
+      const qrImageMatch = showHtml.match(/https?:\/\/pg-iskapay\.com\/storage\/qrcodes\/[^\s"'<]+\.png/);
+      const depositId = depositShowUrl.match(/FSTBT[0-9]+/)?.[0];
+
+      return res.json({
+        deposit_id: depositId,
+        payment_url: iskapayMatch?.[0] || depositShowUrl,
+        qr_image_url: qrImageMatch?.[0] || null,
+      });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
