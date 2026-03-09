@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { queryClient } from "@/lib/queryClient";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
@@ -21,32 +22,51 @@ import {
   Phone,
   User,
   Copy,
-  ChevronDown,
-  ChevronUp,
 } from "lucide-react";
 
-function formatPhone(phone: string) {
-  const clean = phone.replace(/\D/g, "");
-  if (clean.startsWith("62")) return `+${clean}`;
-  if (clean.startsWith("0")) return `+62${clean.slice(1)}`;
-  return `+${clean}`;
+interface SmsMessage {
+  order_id: number;
+  service: string;
+  text: string;
+  code: string | null;
+  received_at: string;
 }
 
-function copyToClipboard(text: string) {
+interface MultiOrder {
+  uuid: string;
+  phone: string;
+  order_ids: number[];
+  service_labels: string[];
+  status: "active" | "received" | "cancelled" | "expired";
+  sms: SmsMessage[];
+  can_cancel: boolean;
+  created_at: string;
+  expired_at: string;
+  price_total: number;
+  remaining_balance?: string;
+}
+
+const SERVICE_COLORS: Record<string, { text: string; bg: string }> = {
+  Grab: { text: "text-green-400", bg: "bg-green-500/20 border-green-500/30" },
+  OVO: { text: "text-purple-400", bg: "bg-purple-500/20 border-purple-500/30" },
+};
+
+function copyText(text: string) {
   navigator.clipboard.writeText(text).catch(() => {});
 }
 
-function Timer({ expiresAt, status }: { expiresAt: number; status: string }) {
-  const [timeLeft, setTimeLeft] = useState(Math.max(0, expiresAt - Date.now()));
+function Timer({ expiredAt, status }: { expiredAt: string; status: string }) {
+  const [timeLeft, setTimeLeft] = useState(() =>
+    Math.max(0, new Date(expiredAt).getTime() - Date.now())
+  );
 
   useEffect(() => {
-    if (status === "CANCELLED" || status === "EXPIRED") return;
+    if (status === "cancelled" || status === "expired") return;
     const interval = setInterval(() => {
-      const remaining = Math.max(0, expiresAt - Date.now());
-      setTimeLeft(remaining);
+      setTimeLeft(Math.max(0, new Date(expiredAt).getTime() - Date.now()));
     }, 1000);
     return () => clearInterval(interval);
-  }, [expiresAt, status]);
+  }, [expiredAt, status]);
 
   const totalMs = 20 * 60 * 1000;
   const minutes = Math.floor(timeLeft / 60000);
@@ -55,7 +75,7 @@ function Timer({ expiresAt, status }: { expiresAt: number; status: string }) {
   const isUrgent = timeLeft < 5 * 60 * 1000 && timeLeft > 0;
   const expired = timeLeft === 0;
 
-  if (status === "CANCELLED") {
+  if (status === "cancelled") {
     return (
       <div className="flex items-center gap-2 text-muted-foreground text-sm">
         <XCircle className="w-4 h-4" />
@@ -63,8 +83,7 @@ function Timer({ expiresAt, status }: { expiresAt: number; status: string }) {
       </div>
     );
   }
-
-  if (status === "EXPIRED" || expired) {
+  if (status === "expired" || expired) {
     return (
       <div className="flex items-center gap-2 text-destructive text-sm">
         <Clock className="w-4 h-4" />
@@ -75,10 +94,12 @@ function Timer({ expiresAt, status }: { expiresAt: number; status: string }) {
 
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Clock className={`w-4 h-4 ${isUrgent ? "text-amber-400" : "text-primary"}`} />
-          <span className={`text-base font-mono tabular-nums font-bold ${isUrgent ? "text-amber-400" : "text-foreground"}`}>
+          <span
+            className={`text-base font-mono tabular-nums font-bold ${isUrgent ? "text-amber-400" : "text-foreground"}`}
+          >
             {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
           </span>
         </div>
@@ -95,44 +116,52 @@ function Timer({ expiresAt, status }: { expiresAt: number; status: string }) {
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const configs: Record<string, { label: string; variant: any; icon: any; cls?: string }> = {
-    WAITING: { label: "Menunggu SMS", variant: "secondary", icon: Loader2 },
-    RECEIVED: { label: "SMS Diterima", variant: "default", icon: CheckCircle2 },
-    CANCELLED: { label: "Dibatalkan", variant: "destructive", icon: XCircle },
-    EXPIRED: { label: "Kadaluarsa", variant: "outline", icon: AlertCircle },
+  const map: Record<string, { label: string; variant: any; icon: any }> = {
+    active: { label: "Menunggu SMS", variant: "secondary", icon: Loader2 },
+    received: { label: "SMS Diterima", variant: "default", icon: CheckCircle2 },
+    cancelled: { label: "Dibatalkan", variant: "destructive", icon: XCircle },
+    expired: { label: "Kadaluarsa", variant: "outline", icon: AlertCircle },
   };
-  const cfg = configs[status] || configs.WAITING;
+  const cfg = map[status] || map.active;
   const Icon = cfg.icon;
   return (
     <Badge variant={cfg.variant} className="flex items-center gap-1 text-xs shrink-0">
-      <Icon className={`w-3 h-3 ${status === "WAITING" ? "animate-spin" : ""}`} />
+      <Icon className={`w-3 h-3 ${status === "active" ? "animate-spin" : ""}`} />
       {cfg.label}
     </Badge>
   );
 }
 
-const SERVICE_META: Record<number, { label: string; color: string; bg: string }> = {
-  725: { label: "Grab", color: "text-green-400", bg: "bg-green-500/20 border-green-500/30" },
-  1002: { label: "OVO", color: "text-purple-400", bg: "bg-purple-500/20 border-purple-500/30" },
-};
-
-function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id: string, updated: any) => void }) {
+function OrderCard({
+  order,
+  onUpdate,
+}: {
+  order: MultiOrder;
+  onUpdate: (uuid: string, updated: Partial<MultiOrder>) => void;
+}) {
   const { toast } = useToast();
-  const [showDebug, setShowDebug] = useState(false);
+  const isActive = order.status === "active" || order.status === "received";
 
   useQuery({
-    queryKey: ["/api/order", order.id, "status"],
-    refetchInterval: order.status === "WAITING" ? 4000 : order.status === "RECEIVED" ? 6000 : false,
-    enabled: order.status !== "CANCELLED" && order.status !== "EXPIRED",
+    queryKey: ["/api/order", order.uuid, "status"],
+    refetchInterval: order.status === "active" ? 4000 : order.status === "received" ? 7000 : false,
+    enabled: isActive,
     queryFn: async () => {
-      const res = await fetch(`/api/order/${order.id}/status`);
+      const res = await fetch(`/api/order/${order.uuid}/status`);
       const data = await res.json();
-      const prevSmsCount = order.sms?.length || 0;
-      onStatusUpdate(order.id, data);
-      if (data.sms?.length > prevSmsCount) {
+      const prevCount = order.sms.length;
+      onUpdate(order.uuid, {
+        status: data.status,
+        sms: data.sms,
+        can_cancel: data.can_cancel,
+      });
+      if (data.sms?.length > prevCount) {
+        const newest = data.sms[data.sms.length - 1];
         toast({
-          title: "SMS Diterima!",
-          description: `Kode OTP: ${data.sms[data.sms.length - 1]?.code}`,
+          title: `SMS ${newest.service} Diterima!`,
+          description: newest.code
+            ? `Kode OTP: ${newest.code}`
+            : newest.text.slice(0, 80),
         });
       }
       return data;
@@ -140,9 +169,21 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
   });
 
   const cancelMutation = useMutation({
-    mutationFn: () => apiRequest("DELETE", `/api/order/${order.id}`),
+    mutationFn: async () => {
+      const res = await fetch(`/api/order/${order.uuid}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal membatalkan order");
+      }
+      return data;
+    },
     onSuccess: () => {
-      onStatusUpdate(order.id, { ...order, status: "CANCELLED" });
+      onUpdate(order.uuid, { status: "cancelled", can_cancel: false });
+      queryClient.invalidateQueries({ queryKey: ["/api/balance"] });
       toast({ title: "Order dibatalkan", description: "Saldo akan dikembalikan otomatis." });
     },
     onError: (err: any) => {
@@ -150,37 +191,37 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
     },
   });
 
-  const isActive = order.status !== "CANCELLED" && order.status !== "EXPIRED";
-  const phone = formatPhone(order.phone || "");
-
   return (
     <Card className="border-card-border bg-card">
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-4">
           <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {(order.service_ids || [725, 1002]).map((sid: number) => {
-                const meta = SERVICE_META[sid];
-                return meta ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {order.service_labels.map((label) => {
+                const colors = SERVICE_COLORS[label] || { text: "text-foreground", bg: "bg-secondary" };
+                return (
                   <span
-                    key={sid}
-                    className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full border ${meta.bg} ${meta.color}`}
+                    key={label}
+                    className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full border ${colors.bg} ${colors.text}`}
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-current opacity-80" />
-                    {meta.label}
+                    {label}
                   </span>
-                ) : null;
+                );
               })}
-              <span className="text-xs text-muted-foreground">Multi-Service</span>
+              <span className="text-xs text-muted-foreground">1 nomor</span>
             </div>
-            <div className="flex items-center gap-2" data-testid={`text-phone-${order.id}`}>
+            <div
+              className="flex items-center gap-2"
+              data-testid={`text-phone-${order.uuid}`}
+            >
               <Phone className="w-3.5 h-3.5 text-muted-foreground" />
-              <span className="font-mono text-base font-bold tracking-wide">{phone}</span>
+              <span className="font-mono text-base font-bold tracking-wide">{order.phone}</span>
               <button
-                onClick={() => { copyToClipboard(phone); }}
-                className="text-muted-foreground"
+                onClick={() => copyText(order.phone)}
+                className="text-muted-foreground hover:text-foreground transition-colors"
                 title="Copy nomor"
-                data-testid={`button-copy-phone-${order.id}`}
+                data-testid={`button-copy-phone-${order.uuid}`}
               >
                 <Copy className="w-3 h-3" />
               </button>
@@ -191,48 +232,53 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        {isActive && <Timer expiresAt={order.expires_at} status={order.status} />}
+        {isActive && <Timer expiredAt={order.expired_at} status={order.status} />}
 
-        {order.sms && order.sms.length > 0 && (
+        {order.sms.length > 0 && (
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2 text-xs text-muted-foreground uppercase tracking-wider">
               <MessageSquare className="w-3 h-3" />
               <span>SMS Masuk ({order.sms.length})</span>
             </div>
-            <div className="flex flex-col gap-2">
-              {order.sms.map((msg: any, i: number) => (
-                <div
-                  key={i}
-                  className="rounded-md bg-accent/50 border border-card-border p-3"
-                  data-testid={`sms-message-${order.id}-${i}`}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-xs text-muted-foreground">Kode OTP</span>
+            {order.sms.map((msg, i) => (
+              <div
+                key={i}
+                className="rounded-md bg-accent/50 border border-card-border p-3"
+                data-testid={`sms-message-${order.uuid}-${i}`}
+              >
+                <div className="flex items-center justify-between mb-1.5">
+                  <span
+                    className={`text-xs font-medium ${
+                      SERVICE_COLORS[msg.service]?.text || "text-foreground"
+                    }`}
+                  >
+                    {msg.service}
+                  </span>
+                  {msg.code && (
                     <button
-                      onClick={() => copyToClipboard(msg.code)}
-                      className="text-muted-foreground"
-                      title="Copy kode"
+                      onClick={() => copyText(msg.code!)}
+                      className="text-muted-foreground hover:text-foreground"
                     >
                       <Copy className="w-3 h-3" />
                     </button>
-                  </div>
+                  )}
+                </div>
+                {msg.code ? (
                   <div
                     className="font-mono text-2xl font-bold text-primary tracking-[0.25em] cursor-pointer select-all"
-                    data-testid={`otp-code-${order.id}-${i}`}
-                    onClick={() => copyToClipboard(msg.code)}
+                    onClick={() => copyText(msg.code!)}
+                    data-testid={`otp-code-${order.uuid}-${i}`}
                   >
                     {msg.code}
                   </div>
-                  {msg.text && msg.text !== `OTP Code: ${msg.code}` && (
-                    <div className="text-xs text-muted-foreground mt-1.5 break-words">{msg.text}</div>
-                  )}
-                </div>
-              ))}
-            </div>
+                ) : null}
+                <div className="text-xs text-muted-foreground mt-1 break-words">{msg.text}</div>
+              </div>
+            ))}
           </div>
         )}
 
-        {(!order.sms || order.sms.length === 0) && order.status === "WAITING" && (
+        {order.sms.length === 0 && order.status === "active" && (
           <div className="flex items-center gap-3 rounded-md bg-accent/30 border border-card-border p-3">
             <div className="flex gap-1">
               {[0, 1, 2].map((i) => (
@@ -243,7 +289,9 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
                 />
               ))}
             </div>
-            <span className="text-sm text-muted-foreground">Menunggu SMS dari Grab & OVO...</span>
+            <span className="text-sm text-muted-foreground">
+              Menunggu SMS dari {order.service_labels.join(" & ")}...
+            </span>
           </div>
         )}
 
@@ -255,7 +303,7 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
                 size="sm"
                 onClick={() => cancelMutation.mutate()}
                 disabled={cancelMutation.isPending}
-                data-testid={`button-cancel-${order.id}`}
+                data-testid={`button-cancel-${order.uuid}`}
               >
                 {cancelMutation.isPending ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
@@ -265,20 +313,21 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
                 Batalkan
               </Button>
             )}
-            {!order.can_cancel && order.status === "RECEIVED" && (
+            {!order.can_cancel && isActive && (
               <span className="text-xs text-muted-foreground flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />
-                Masih bisa terima SMS sampai timer habis
-              </span>
-            )}
-            {!order.can_cancel && order.status === "WAITING" && (
-              <span className="text-xs text-muted-foreground flex items-center gap-1.5">
-                <AlertCircle className="w-3.5 h-3.5" />
-                Tidak bisa dibatalkan
+                Masih bisa terima SMS lanjutan
               </span>
             )}
           </div>
-          <span className="text-xs text-muted-foreground font-mono">#{order.id}</span>
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              Rp {order.price_total.toLocaleString("id-ID")}
+            </span>
+            <span className="text-xs text-muted-foreground font-mono opacity-60">
+              #{order.uuid.slice(-8)}
+            </span>
+          </div>
         </div>
       </CardContent>
     </Card>
@@ -287,50 +336,36 @@ function OrderCard({ order, onStatusUpdate }: { order: any; onStatusUpdate: (id:
 
 export default function Home() {
   const { toast } = useToast();
-  const queryClient = useQueryClient();
-  const [orders, setOrders] = useState<any[]>([]);
+  const [orders, setOrders] = useState<MultiOrder[]>([]);
+
+  const updateOrder = (uuid: string, updated: Partial<MultiOrder>) => {
+    setOrders((prev) => prev.map((o) => (o.uuid === uuid ? { ...o, ...updated } : o)));
+  };
 
   const { data: balanceData, isLoading: balanceLoading, refetch: refetchBalance } = useQuery({
     queryKey: ["/api/balance"],
-    refetchInterval: 30000,
+    refetchInterval: 60000,
     queryFn: async () => {
       const res = await fetch("/api/balance");
       return res.json();
     },
   });
 
-  const { data: servicesData } = useQuery({
-    queryKey: ["/api/services"],
-    queryFn: async () => {
-      const res = await fetch("/api/services");
+  const buyMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/order", {});
       return res.json();
     },
-  });
-
-  const grabService = servicesData?.data?.find((s: any) => s.id === 725);
-  const ovoService = servicesData?.data?.find((s: any) => s.id === 1002);
-
-  const updateOrder = (id: string, updated: any) => {
-    setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...updated } : o)));
-  };
-
-  const buyMutation = useMutation({
-    mutationFn: () =>
-      apiRequest("POST", "/api/order", { service_ids: [725, 1002] }),
     onSuccess: (data: any) => {
       if (data.error) {
-        toast({
-          title: "Gagal membeli OTP",
-          description: data.error,
-          variant: "destructive",
-        });
+        toast({ title: "Gagal membeli OTP", description: data.error, variant: "destructive" });
         return;
       }
-      setOrders((prev) => [data, ...prev]);
+      setOrders((prev) => [data as MultiOrder, ...prev]);
       queryClient.invalidateQueries({ queryKey: ["/api/balance"] });
       toast({
         title: "Order berhasil!",
-        description: `Nomor ${formatPhone(data.phone)} siap digunakan untuk Grab & OVO`,
+        description: `Nomor ${data.phone} siap untuk ${data.service_labels?.join(" & ")}`,
       });
     },
     onError: (err: any) => {
@@ -342,14 +377,12 @@ export default function Home() {
     },
   });
 
-  const balance = balanceData?.balance;
+  const activeOrders = orders.filter((o) => o.status === "active" || o.status === "received");
+  const finishedOrders = orders.filter((o) => o.status === "cancelled" || o.status === "expired");
+
   const formattedBalance = balanceData?.formatted;
   const bonusBalance = balanceData?.bonus_balance;
   const userName = balanceData?.user?.name;
-  const hasError = balanceData?.error && !balanceData?.user;
-
-  const activeOrders = orders.filter((o) => o.status !== "CANCELLED" && o.status !== "EXPIRED");
-  const finishedOrders = orders.filter((o) => o.status === "CANCELLED" || o.status === "EXPIRED");
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -372,7 +405,7 @@ export default function Home() {
               href="https://fastbit.tech"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-xs text-muted-foreground flex items-center gap-1"
+              className="text-xs text-muted-foreground flex items-center gap-1 hover:text-foreground transition-colors"
               data-testid="link-fastbit"
             >
               fastbit.tech
@@ -395,14 +428,10 @@ export default function Home() {
                     <span className="text-xl font-bold tabular-nums" data-testid="text-balance">
                       {formattedBalance}
                     </span>
-                  ) : balance !== null && balance !== undefined ? (
-                    <span className="text-xl font-bold tabular-nums" data-testid="text-balance">
-                      Rp {balance.toLocaleString("id-ID")}
-                    </span>
                   ) : (
                     <span className="text-base text-destructive">Gagal memuat</span>
                   )}
-                  {bonusBalance && (
+                  {bonusBalance && bonusBalance !== "Rp 0" && (
                     <span className="text-xs text-muted-foreground">Bonus: {bonusBalance}</span>
                   )}
                 </div>
@@ -439,19 +468,15 @@ export default function Home() {
             <CardContent className="pt-5 pb-5">
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-2">
-                  <span className="text-xs text-muted-foreground uppercase tracking-wider">Beli OTP Multi-Service</span>
+                  <span className="text-xs text-muted-foreground uppercase tracking-wider">
+                    Beli OTP Multi-Service
+                  </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-2 bg-green-500/10 border border-green-500/20 rounded-full px-3 py-1">
-                      {grabService?.icon && (
-                        <img src={grabService.icon} alt="Grab" className="w-4 h-4 rounded-full object-cover" />
-                      )}
+                    <div className="flex items-center gap-1.5 bg-green-500/10 border border-green-500/20 rounded-full px-3 py-1">
                       <span className="text-xs font-medium text-green-400">Grab</span>
                     </div>
                     <span className="text-muted-foreground text-xs">+</span>
-                    <div className="flex items-center gap-2 bg-purple-500/10 border border-purple-500/20 rounded-full px-3 py-1">
-                      {ovoService?.icon && (
-                        <img src={ovoService.icon} alt="OVO" className="w-4 h-4 rounded-full object-cover" />
-                      )}
+                    <div className="flex items-center gap-1.5 bg-purple-500/10 border border-purple-500/20 rounded-full px-3 py-1">
                       <span className="text-xs font-medium text-purple-400">OVO</span>
                     </div>
                     <span className="text-xs text-muted-foreground">1 nomor</span>
@@ -475,24 +500,14 @@ export default function Home() {
           </Card>
         </div>
 
-        {hasError && (
-          <div className="flex items-start gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3">
-            <AlertCircle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium text-destructive">Tidak dapat memuat data</span>
-              <span className="text-xs text-muted-foreground">
-                Periksa koneksi atau validitas API key Anda.
-              </span>
-            </div>
-          </div>
-        )}
-
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-muted-foreground" />
             <h2 className="font-semibold text-sm">Order Aktif</h2>
             {activeOrders.length > 0 && (
-              <Badge variant="secondary" className="text-xs">{activeOrders.length}</Badge>
+              <Badge variant="secondary" className="text-xs">
+                {activeOrders.length}
+              </Badge>
             )}
           </div>
 
@@ -505,7 +520,7 @@ export default function Home() {
                 <div className="flex flex-col items-center gap-1 text-center">
                   <span className="text-sm font-medium">Belum ada order</span>
                   <span className="text-xs text-muted-foreground max-w-xs">
-                    Klik "Beli OTP Sekarang" untuk mendapatkan nomor virtual Grab & OVO secara bersamaan
+                    Klik tombol di atas untuk mendapatkan nomor virtual Grab & OVO secara bersamaan
                   </span>
                 </div>
                 <Button
@@ -530,11 +545,7 @@ export default function Home() {
           {activeOrders.length > 0 && (
             <div className="flex flex-col gap-3">
               {activeOrders.map((order) => (
-                <OrderCard
-                  key={order.id}
-                  order={order}
-                  onStatusUpdate={updateOrder}
-                />
+                <OrderCard key={order.uuid} order={order} onUpdate={updateOrder} />
               ))}
             </div>
           )}
@@ -545,15 +556,13 @@ export default function Home() {
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-muted-foreground" />
               <h2 className="font-semibold text-sm text-muted-foreground">Riwayat</h2>
-              <Badge variant="outline" className="text-xs">{finishedOrders.length}</Badge>
+              <Badge variant="outline" className="text-xs">
+                {finishedOrders.length}
+              </Badge>
             </div>
             <div className="flex flex-col gap-2">
               {finishedOrders.map((order) => (
-                <OrderCard
-                  key={order.id}
-                  order={order}
-                  onStatusUpdate={updateOrder}
-                />
+                <OrderCard key={order.uuid} order={order} onUpdate={updateOrder} />
               ))}
             </div>
           </div>
@@ -567,7 +576,10 @@ export default function Home() {
               { icon: RefreshCw, label: "Refund", value: "Auto jika cancel" },
               { icon: Zap, label: "Status", value: "Real-time" },
             ].map(({ icon: Icon, label, value }) => (
-              <div key={label} className="flex flex-col gap-1 p-3 rounded-md bg-card border border-card-border">
+              <div
+                key={label}
+                className="flex flex-col gap-1 p-3 rounded-md bg-card border border-card-border"
+              >
                 <Icon className="w-3.5 h-3.5 text-muted-foreground mb-0.5" />
                 <span className="text-xs font-medium">{value}</span>
                 <span className="text-xs text-muted-foreground">{label}</span>

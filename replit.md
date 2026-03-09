@@ -3,36 +3,51 @@
 Web app for automated OTP buying from FastBit.tech API.
 
 ## Features
-- Balance display with auto-refresh every 30 seconds
+- Balance display with auto-refresh (real data from FastBit API)
 - Topup button linking to FastBit deposit page
-- Multi-service OTP buying (Grab + OVO on same number)
+- Multi-service OTP buying (Grab + OVO simultaneously on one phone number)
 - Real-time 20-minute countdown timer per order
-- SMS inbox that auto-polls every 3 seconds
-- Cancel order functionality (only available before first OTP received)
-- Dark theme UI
+- SMS inbox with auto-polling every 4 seconds
+- Cancel order functionality (available before first OTP received; min 60 seconds after creation)
+- Dark theme UI (always forced)
 
 ## Architecture
-- **Frontend**: React + TanStack Query + Shadcn UI + Tailwind (dark theme forced)
-- **Backend**: Express.js proxy routes to FastBit API
-- **API Key**: `3hy4F5HLbEDw9tB0rC5sKjsI6rvYxjDf`
+- **Frontend**: React + TanStack Query + Shadcn UI + Tailwind CSS
+- **Backend**: Express.js proxy to FastBit REST API
+- **Auth**: X-API-Key header: `3hy4F5HLbEDw9tB0rC5sKjsI6rvYxjDf`
+- **Storage**: In-memory (orders lost on restart)
 
-## FastBit API Proxy Routes
-- `GET /api/balance` → FastBit balance
-- `POST /api/order` → Buy multi-service OTP (Grab + OVO)
-- `GET /api/order/:id/status` → Poll order status + SMS
-- `DELETE /api/order/:id` → Cancel order
-- `GET /api/orders` → List active orders (in-memory)
+## Working FastBit API Endpoints
 
-## FastBit API Format
-The backend tries sms-activate compatible format:
-- Base URL: `https://fastbit.tech/stubs/handler.php`
-- Balance: `?action=getBalance&api_key=KEY`
-- Multi buy: `?action=getMultiServiceNumber&services=go,ov&api_key=KEY`
-- Get status: `?action=getStatus&id=ID&api_key=KEY`
-- Cancel: `?action=setStatus&id=ID&status=8&api_key=KEY`
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | `/api/profile` | User balance and profile |
+| GET | `/api/services` | List of all 1430+ services |
+| POST | `/api/virtual-number/generate-order-multiservices` | Create multi-service order |
+| GET | `/api/virtual-number/orders/{order_id}` | Get order status + SMS |
+| GET | `/api/virtual-number/orders/{order_id}/cancel` | Cancel order (GET!) |
+
+## Multi-Service Order Details
+- **Body**: `{ otp_service_ids: [grabId, ovoId], operator: "random" }`
+- **Grab service IDs** (from provider DB): `[140088, 147038]`
+- **OVO service IDs** (from provider DB): `[140374, 145544]`
+- Response returns shared phone number + 2 separate order_ids
+- Cancel requires order to be at least 60 seconds old
+
+## App API Routes
+- `GET /api/balance` → FastBit balance + user info
+- `POST /api/order` → Buy Grab+OVO on same number
+- `GET /api/order/:uuid/status` → Poll status + new SMS messages
+- `POST /api/order/:uuid/cancel` → Cancel both orders in group
+- `GET /api/orders` → List in-memory orders
+
+## Order Data Structure
+Each multi-order group has a `uuid` (shared FastBit order_uuid), phone number,
+array of `order_ids` (one per service), `service_labels` (["OVO", "Grab"]),
+SMS messages with extracted OTP codes, and expiration time.
 
 ## Notes
-- Orders stored in-memory (lost on restart)
+- Balance format: "Rp X.XXX" (Indonesian Rupiah with period as thousands separator)
 - Order duration: 20 minutes
-- Services: Grab (code: "go"), OVO (code: "ov")
-- Topup link: https://fastbit.tech/deposit
+- Topup URL: https://fastbit.tech/deposit
+- Page discovered via: https://fastbit.tech/multiservices
