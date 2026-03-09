@@ -160,17 +160,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
           const od = statusData.data;
           if (od.meta?.can_cancel === false) canCancel = false;
 
+          // Use the pre-normalized service label (e.g. "Grab", "OVO") from the group
+          const serviceLabel = group.service_labels[group.order_ids.indexOf(orderId)] || od.service?.name || "Service";
+
           const msgs: any[] = od.sms?.new_messages || [];
           for (const msg of msgs) {
+            const msgText = msg.sms_text || msg.text || "";
             const alreadyHas = group.sms.some(
-              (s) => s.order_id === orderId && s.text === (msg.sms_text || msg.text)
+              (s) => s.order_id === orderId && s.text === msgText
             );
             if (!alreadyHas) {
-              const code = extractOtpCode(msg.sms_text || msg.text || "");
+              const code = extractOtpCode(msgText);
               newMessages.push({
                 order_id: orderId,
-                service: od.service?.name || group.service_labels[group.order_ids.indexOf(orderId)] || "Service",
-                text: msg.sms_text || msg.text || "",
+                service: serviceLabel,
+                text: msgText,
                 code,
                 received_at: msg.received_at || new Date().toISOString(),
               });

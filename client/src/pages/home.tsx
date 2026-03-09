@@ -238,60 +238,96 @@ function OrderCard({
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2 text-xs text-muted-foreground uppercase tracking-wider">
               <MessageSquare className="w-3 h-3" />
-              <span>SMS Masuk ({order.sms.length})</span>
+              <span>SMS Masuk</span>
+              <span className="ml-auto font-medium text-foreground">{order.sms.length} pesan</span>
             </div>
-            {order.sms.map((msg, i) => (
-              <div
-                key={i}
-                className="rounded-md bg-accent/50 border border-card-border p-3"
-                data-testid={`sms-message-${order.uuid}-${i}`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span
-                    className={`text-xs font-medium ${
-                      SERVICE_COLORS[msg.service]?.text || "text-foreground"
-                    }`}
-                  >
-                    {msg.service}
-                  </span>
-                  {msg.code && (
-                    <button
+            {order.sms.map((msg, i) => {
+              const colors = SERVICE_COLORS[msg.service] || { text: "text-foreground", bg: "bg-secondary border-border" };
+              return (
+                <div
+                  key={i}
+                  className={`rounded-md border p-3 flex flex-col gap-2 ${colors.bg}`}
+                  data-testid={`sms-message-${order.uuid}-${i}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${colors.text}`}>
+                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                      {msg.service}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-muted-foreground">
+                        OTP #{i + 1}
+                      </span>
+                      {msg.code && (
+                        <button
+                          onClick={() => { copyText(msg.code!); }}
+                          className="text-muted-foreground hover:text-foreground transition-colors"
+                          title="Copy kode OTP"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {msg.code ? (
+                    <div
+                      className={`font-mono text-2xl font-bold tracking-[0.3em] cursor-pointer select-all ${colors.text}`}
                       onClick={() => copyText(msg.code!)}
-                      className="text-muted-foreground hover:text-foreground"
+                      data-testid={`otp-code-${order.uuid}-${i}`}
+                      title="Klik untuk copy"
                     >
-                      <Copy className="w-3 h-3" />
-                    </button>
+                      {msg.code}
+                    </div>
+                  ) : (
+                    <div className="text-sm font-medium text-foreground">{msg.text.slice(0, 60)}</div>
+                  )}
+                  {msg.text && (
+                    <div className="text-xs text-muted-foreground break-words leading-relaxed border-t border-current/10 pt-2">
+                      {msg.text}
+                    </div>
                   )}
                 </div>
-                {msg.code ? (
-                  <div
-                    className="font-mono text-2xl font-bold text-primary tracking-[0.25em] cursor-pointer select-all"
-                    onClick={() => copyText(msg.code!)}
-                    data-testid={`otp-code-${order.uuid}-${i}`}
-                  >
-                    {msg.code}
-                  </div>
-                ) : null}
-                <div className="text-xs text-muted-foreground mt-1 break-words">{msg.text}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
-        {order.sms.length === 0 && order.status === "active" && (
-          <div className="flex items-center gap-3 rounded-md bg-accent/30 border border-card-border p-3">
-            <div className="flex gap-1">
-              {[0, 1, 2].map((i) => (
+        {order.status === "active" && (
+          <div className="flex flex-col gap-2">
+            {order.service_labels.map((label) => {
+              const received = order.sms.some((s) => s.service === label);
+              const colors = SERVICE_COLORS[label] || { text: "text-foreground", bg: "bg-secondary border-border" };
+              return (
                 <div
-                  key={i}
-                  className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce"
-                  style={{ animationDelay: `${i * 0.15}s` }}
-                />
-              ))}
-            </div>
-            <span className="text-sm text-muted-foreground">
-              Menunggu SMS dari {order.service_labels.join(" & ")}...
-            </span>
+                  key={label}
+                  className={`flex items-center gap-3 rounded-md border px-3 py-2 ${
+                    received ? colors.bg : "bg-accent/20 border-card-border"
+                  }`}
+                >
+                  {received ? (
+                    <CheckCircle2 className={`w-4 h-4 shrink-0 ${colors.text}`} />
+                  ) : (
+                    <div className="flex gap-0.5 shrink-0">
+                      {[0, 1, 2].map((i) => (
+                        <div
+                          key={i}
+                          className="w-1.5 h-1.5 rounded-full bg-primary animate-bounce"
+                          style={{ animationDelay: `${i * 0.15}s` }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <span className={`text-sm font-medium ${received ? colors.text : "text-muted-foreground"}`}>
+                    {label}
+                  </span>
+                  <span className="text-xs text-muted-foreground ml-auto">
+                    {received
+                      ? `${order.sms.filter((s) => s.service === label).length} OTP diterima`
+                      : "Menunggu SMS..."}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
 
